@@ -4,11 +4,13 @@
 """
 
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import secrets
 import sqlite3
+import time
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +23,10 @@ SEED_PATH = os.path.join(BASE_DIR, "database", "seed_data.sql")
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
 
 SESSIONS = {}
+LOGIN_FAILURES = {}
+SESSION_TTL_SECONDS = 7200
+MAX_LOGIN_ATTEMPTS = 5
+LOCK_DURATION_SECONDS = 300
 
 PACKAGE_EXTRA = {
     "基础寄养": 0.0,
@@ -30,7 +36,22 @@ PACKAGE_EXTRA = {
 
 
 def hash_password(password: str) -> str:
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120000).hex()
+    return f"pbkdf2_sha256${salt}${dk}"
+
+
+def verify_password(password: str, stored_hash: str) -> tuple[bool, bool]:
+    """返回 (是否匹配, 是否需要升级为加盐PBKDF2)"""
+    if stored_hash.startswith("pbkdf2_sha256$"):
+        parts = stored_hash.split("$", 2)
+        if len(parts) != 3:
+            return False, False
+        _, salt, expected = parts
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120000).hex()
+        return hmac.compare_digest(dk, expected), False
+    legacy = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored_hash), True
 
 
 def get_conn() -> sqlite3.Connection:
@@ -50,6 +71,11 @@ def init_database() -> None:
             conn.executescript(f.read())
         with open(SEED_PATH, "r", encoding="utf-8") as f:
             conn.executescript(f.read())
+        admin_pwd = os.environ.get("ADMIN_PASSWORD", "PetCare@2026")
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE role = 'admin'",
+            (hash_password(admin_pwd),),
+        )
         conn.commit()
         print(f"[PetCare] 数据库初始化成功: {DB_PATH}")
     finally:
@@ -88,7 +114,14 @@ class PetCareHandler(BaseHTTPRequestHandler):
         auth_header = self.headers.get("Authorization", "")
         if not auth_header.startswith("Bearer "):
             return None
-        return SESSIONS.get(auth_header[7:].strip())
+        token = auth_header[7:].strip()
+        sess = SESSIONS.get(token)
+        if not sess:
+            return None
+        if sess["expires_at"] < time.time():
+            SESSIONS.pop(token, None)
+            return None
+        return sess["user"]
 
     def require_auth(self):
         user = self.get_current_user()
@@ -420,14 +453,38 @@ class PetCareHandler(BaseHTTPRequestHandler):
             if not username or not password:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "用户名和密码不能为空"})
                 return
+
+            client_ip = self.client_address[0]
+            fail_key = (username, client_ip)
+            now = time.time()
+            rec = LOGIN_FAILURES.get(fail_key)
+            if rec and rec["locked_until"] > now:
+                wait_sec = int(rec["locked_until"] - now) + 1
+                self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": f"密码错误次数过多，请 {wait_sec} 秒后再试"})
+                return
+
             with get_conn() as conn:
                 row = conn.execute(
                     "SELECT user_id, username, password_hash, real_name, role, phone, address FROM users WHERE username = ?",
                     (username,),
                 ).fetchone()
-            if not row or row["password_hash"] != hash_password(password):
-                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "账号或密码错误"})
-                return
+                matched, needs_upgrade = verify_password(password, row["password_hash"]) if row else (False, False)
+                if not row or not matched:
+                    cur_count = (rec["count"] + 1) if rec and rec["locked_until"] <= now else 1
+                    locked_until = now + LOCK_DURATION_SECONDS if cur_count >= MAX_LOGIN_ATTEMPTS else 0
+                    LOGIN_FAILURES[fail_key] = {"count": cur_count, "locked_until": locked_until}
+                    if locked_until:
+                        self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "连续输错 5 次密码，账号已临时锁定 5 分钟"})
+                    else:
+                        left = MAX_LOGIN_ATTEMPTS - cur_count
+                        self.send_json(HTTPStatus.UNAUTHORIZED, {"error": f"账号或密码错误（还剩 {left} 次尝试机会）"})
+                    return
+
+                LOGIN_FAILURES.pop(fail_key, None)
+                if needs_upgrade:
+                    conn.execute("UPDATE users SET password_hash = ? WHERE user_id = ?", (hash_password(password), row["user_id"]))
+                    conn.commit()
+
             user_info = {
                 "user_id": row["user_id"],
                 "username": row["username"],
@@ -437,8 +494,28 @@ class PetCareHandler(BaseHTTPRequestHandler):
                 "address": row["address"],
             }
             token = secrets.token_hex(24)
-            SESSIONS[token] = user_info
+            SESSIONS[token] = {"user": user_info, "expires_at": now + SESSION_TTL_SECONDS}
             self.send_json(HTTPStatus.OK, {"token": token, "user": user_info})
+            return
+
+        if path == "/api/change-password":
+            user = self.require_auth()
+            if not user:
+                return
+            old_pwd = str(data.get("old_password", "")).strip()
+            new_pwd = str(data.get("new_password", "")).strip()
+            if not old_pwd or len(new_pwd) < 6:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "请输入原密码，且新密码长度不能少于 6 位"})
+                return
+            with get_conn() as conn:
+                row = conn.execute("SELECT password_hash FROM users WHERE user_id = ?", (user["user_id"],)).fetchone()
+                matched, _ = verify_password(old_pwd, row["password_hash"]) if row else (False, False)
+                if not matched:
+                    self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "原密码不正确"})
+                    return
+                conn.execute("UPDATE users SET password_hash = ? WHERE user_id = ?", (hash_password(new_pwd), user["user_id"]))
+                conn.commit()
+            self.send_json(HTTPStatus.OK, {"message": "密码修改成功"})
             return
 
         if path == "/api/logout":

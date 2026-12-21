@@ -85,10 +85,31 @@ function renderNavbar(activePage) {
       <div class="user-area">
         <span>${escapeHtml(user.real_name)}</span>
         <span class="role-pill ${roleClass}">${roleLabel}</span>
+        <button class="btn btn-sm btn-ghost" onclick="changePassword()">改密</button>
         <button class="btn btn-sm btn-ghost" onclick="logout()">退出</button>
       </div>
     </div>
   `;
+}
+
+async function changePassword() {
+  const old_password = prompt("请输入当前原密码：");
+  if (old_password === null) return;
+  const new_password = prompt("请输入新密码（至少 6 位）：");
+  if (new_password === null) return;
+  if (new_password.trim().length < 6) {
+    alert("新密码长度不能少于 6 位");
+    return;
+  }
+  try {
+    const res = await apiFetch("/api/change-password", {
+      method: "POST",
+      body: JSON.stringify({ old_password: old_password.trim(), new_password: new_password.trim() }),
+    });
+    alert(res.message);
+  } catch (err) {
+    alert("修改失败：" + err.message);
+  }
 }
 
 async function logout() {
