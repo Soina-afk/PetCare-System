@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>新增与编辑宠物档案 - PetCare</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header id="navbar" class="topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div>
+        <h1 id="formTitle">新增宠物健康档案</h1>
+        <p class="page-subtitle">完整记录宠物品种、体重、疫苗状态及饮食禁忌</p>
+      </div>
+      <a href="/index.html" class="btn btn-outline">返回宠物列表</a>
+    </div>
+
+    <div id="formAlert" class="alert"></div>
+
+    <section class="card">
+      <form id="petForm" novalidate>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="petCode">宠物档案编号<span class="req">*</span></label>
+            <input type="text" id="petCode" placeholder="例如：PET-2026-099" />
+            <span class="field-error" id="errPetCode"></span>
+          </div>
+          <div class="form-group">
+            <label for="petName">宠物昵称<span class="req">*</span></label>
+            <input type="text" id="petName" placeholder="例如：泡芙" />
+            <span class="field-error" id="errPetName"></span>
+          </div>
+          <div class="form-group">
+            <label for="species">物种类别<span class="req">*</span></label>
+            <select id="species">
+              <option value="猫">猫</option>
+              <option value="犬">犬</option>
+              <option value="异宠">异宠</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="breed">具体品种<span class="req">*</span></label>
+            <input type="text" id="breed" placeholder="例如：美短虎斑 / 柯基" />
+            <span class="field-error" id="errBreed"></span>
+          </div>
+          <div class="form-group" id="ownerGroup" style="display:none;">
+            <label for="ownerId">所属主人（管理员指定）</label>
+            <select id="ownerId"></select>
+          </div>
+          <div class="form-group">
+            <label for="ageMonths">宠物年龄 (月)<span class="req">*</span></label>
+            <input type="number" id="ageMonths" min="0" value="12" />
+            <span class="field-error" id="errAge"></span>
+          </div>
+          <div class="form-group">
+            <label for="weightKg">宠物体重 (kg)<span class="req">*</span></label>
+            <input type="number" id="weightKg" step="0.01" min="0.1" placeholder="例如：4.50" />
+            <span class="field-error" id="errWeight"></span>
+          </div>
+          <div class="form-group">
+            <label for="vaccineStatus">疫苗接种状态<span class="req">*</span></label>
+            <select id="vaccineStatus">
+              <option value="已接种">已接种</option>
+              <option value="待补种">待补种</option>
+              <option value="未接种">未接种</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="checkupDate">最近体检日期<span class="req">*</span></label>
+            <input type="date" id="checkupDate" />
+            <span class="field-error" id="errCheckup"></span>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top:16px;">
+          <label for="healthNotes">健康状况与饮食禁忌备注</label>
+          <textarea id="healthNotes" rows="3" placeholder="填写过敏食物、性格特征或每日喂食克数"></textarea>
+        </div>
+
+        <div style="margin-top:20px; display:flex; gap:10px;">
+          <button type="submit" class="btn btn-primary" id="submitBtn">保存宠物档案</button>
+          <a href="/index.html" class="btn btn-outline">取消</a>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <footer class="site-footer">PetCare 宠物寄养与健康护理档案管理系统 · 数据库综合实训项目</footer>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const user = requireLogin();
+    const editId = new URLSearchParams(window.location.search).get("id");
+
+    if (user) {
+      renderNavbar("pet_form");
+      initPetForm();
+    }
+
+    async function initPetForm() {
+      if (user.role === "admin") {
+        document.getElementById("ownerGroup").style.display = "flex";
+        const res = await apiFetch("/api/owners");
+        const sel = document.getElementById("ownerId");
+        res.owners.forEach((o) => {
+          const opt = document.createElement("option");
+          opt.value = o.user_id;
+          opt.textContent = `${o.real_name} (${o.username})`;
+          sel.appendChild(opt);
+        });
+      }
+
+      if (editId) {
+        document.getElementById("formTitle").textContent = "编辑宠物健康档案";
+        document.getElementById("submitBtn").textContent = "确认修改";
+        try {
+          const res = await apiFetch(`/api/pets/${editId}`);
+          const p = res.pet;
+          document.getElementById("petCode").value = p.pet_code;
+          document.getElementById("petName").value = p.pet_name;
+          document.getElementById("species").value = p.species;
+          document.getElementById("breed").value = p.breed;
+          if (user.role === "admin") document.getElementById("ownerId").value = p.owner_id;
+          document.getElementById("ageMonths").value = p.age_months;
+          document.getElementById("weightKg").value = p.weight_kg;
+          document.getElementById("vaccineStatus").value = p.vaccine_status;
+          document.getElementById("checkupDate").value = p.checkup_date;
+          document.getElementById("healthNotes").value = p.health_notes || "";
+        } catch (err) {
+          showAlert("formAlert", err.message, "error");
+        }
+      } else {
+        document.getElementById("checkupDate").value = new Date().toISOString().slice(0, 10);
+      }
+    }
+
+    document.getElementById("petForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideAlert("formAlert");
+      const pet_code = document.getElementById("petCode").value.trim();
+      const pet_name = document.getElementById("petName").value.trim();
+      const species = document.getElementById("species").value;
+      const breed = document.getElementById("breed").value.trim();
+      const age_months = document.getElementById("ageMonths").value;
+      const weight_kg = document.getElementById("weightKg").value;
+      const vaccine_status = document.getElementById("vaccineStatus").value;
+      const checkup_date = document.getElementById("checkupDate").value;
+      const health_notes = document.getElementById("healthNotes").value.trim();
+
+      let valid = true;
+      document.getElementById("errPetCode").textContent = pet_code ? "" : "档案编号不能为空";
+      if (!pet_code) valid = false;
+
+      document.getElementById("errPetName").textContent = pet_name ? "" : "宠物昵称不能为空";
+      if (!pet_name) valid = false;
+
+      document.getElementById("errBreed").textContent = breed ? "" : "具体品种不能为空";
+      if (!breed) valid = false;
+
+      if (age_months === "" || Number(age_months) < 0) {
+        document.getElementById("errAge").textContent = "年龄不能为负数";
+        valid = false;
+      } else {
+        document.getElementById("errAge").textContent = "";
+      }
+
+      if (weight_kg === "" || Number(weight_kg) <= 0) {
+        document.getElementById("errWeight").textContent = "体重必须大于 0";
+        valid = false;
+      } else {
+        document.getElementById("errWeight").textContent = "";
+      }
+
+      document.getElementById("errCheckup").textContent = checkup_date ? "" : "请选择体检日期";
+      if (!checkup_date) valid = false;
+
+      if (!valid) return;
+
+      const payload = {
+        pet_code,
+        pet_name,
+        species,
+        breed,
+        age_months: Number(age_months),
+        weight_kg: Number(weight_kg),
+        vaccine_status,
+        checkup_date,
+        health_notes,
+      };
+      if (user.role === "admin") {
+        payload.owner_id = Number(document.getElementById("ownerId").value);
+      }
+
+      try {
+        const res = await apiFetch(editId ? `/api/pets/${editId}` : "/api/pets", {
+          method: editId ? "PUT" : "POST",
+          body: JSON.stringify(payload),
+        });
+        showAlert("formAlert", res.message + "，正在返回列表...", "success");
+        setTimeout(() => { window.location.href = "/index.html"; }, 900);
+      } catch (err) {
+        showAlert("formAlert", err.message, "error");
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>寄养房型分区 - PetCare</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header id="navbar" class="topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div>
+        <h1>寄养分区与房型管理</h1>
+        <p class="page-subtitle">浏览各寄养区日单价、设施与余位，管理员可新增/修改/删除分区</p>
+      </div>
+    </div>
+
+    <div id="zoneAlert" class="alert"></div>
+
+    <section id="adminZoneCard" class="card" style="display:none;">
+      <div class="card-title">
+        <span id="zoneFormTitle">新增寄养分区</span>
+        <button type="button" id="cancelZoneBtn" class="btn btn-sm btn-outline" style="display:none;" onclick="resetZoneForm()">取消编辑</button>
+      </div>
+      <form id="zoneForm" novalidate>
+        <input type="hidden" id="editZoneId" />
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="zName">分区/房型名称<span class="req">*</span></label>
+            <input type="text" id="zName" placeholder="例如：异宠恒温生态房" />
+            <span class="field-error" id="errZName"></span>
+          </div>
+          <div class="form-group">
+            <label for="zType">适用宠物类型<span class="req">*</span></label>
+            <select id="zType">
+              <option value="猫">猫</option>
+              <option value="犬">犬</option>
+              <option value="通用">通用</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="zPrice">每日单价 (元)<span class="req">*</span></label>
+            <input type="number" id="zPrice" step="0.01" min="0" placeholder="例如：150.00" />
+            <span class="field-error" id="errZPrice"></span>
+          </div>
+          <div class="form-group">
+            <label for="zCap">总房位数<span class="req">*</span></label>
+            <input type="number" id="zCap" min="1" value="6" />
+            <span class="field-error" id="errZCap"></span>
+          </div>
+          <div class="form-group">
+            <label for="zAvail">当前空闲房位<span class="req">*</span></label>
+            <input type="number" id="zAvail" min="0" value="6" />
+            <span class="field-error" id="errZAvail"></span>
+          </div>
+          <div class="form-group">
+            <label for="zFac">配套设施说明</label>
+            <input type="text" id="zFac" placeholder="例如：独立空调、云监控" />
+          </div>
+        </div>
+        <div style="margin-top:14px;">
+          <button type="submit" class="btn btn-primary" id="zoneSubmitBtn">添加分区</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-title">寄养分区目录</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>分区ID</th>
+              <th>分区名称</th>
+              <th>适用类型</th>
+              <th>日单价(元)</th>
+              <th>空闲 / 总房位</th>
+              <th>配套设施</th>
+              <th>累计订单</th>
+              <th id="opHeader" style="display:none;">管理操作</th>
+            </tr>
+          </thead>
+          <tbody id="zoneTbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">PetCare 宠物寄养与健康护理档案管理系统 · 数据库综合实训项目</footer>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const user = requireLogin();
+    const isAdmin = user && user.role === "admin";
+
+    if (user) {
+      renderNavbar("zones");
+      if (isAdmin) {
+        document.getElementById("adminZoneCard").style.display = "block";
+        document.getElementById("opHeader").style.display = "table-cell";
+      }
+      loadZones();
+    }
+
+    async function loadZones() {
+      const res = await apiFetch("/api/zones");
+      document.getElementById("zoneTbody").innerHTML = res.zones
+        .map(
+          (z) => `
+          <tr>
+            <td>#${z.zone_id}</td>
+            <td><strong>${escapeHtml(z.zone_name)}</strong></td>
+            <td>${escapeHtml(z.pet_type)}</td>
+            <td>¥${Number(z.daily_price).toFixed(2)}</td>
+            <td><strong>${z.available_slots}</strong> / ${z.capacity}</td>
+            <td style="max-width:260px;">${escapeHtml(z.facilities || "-")}</td>
+            <td>${z.order_count}</td>
+            ${
+              isAdmin
+                ? `<td>
+                    <div style="display:flex; gap:6px;">
+                      <button class="btn btn-sm btn-outline" onclick='editZone(${JSON.stringify(z)})'>编辑</button>
+                      <button class="btn btn-sm btn-danger" onclick="deleteZone(${z.zone_id}, '${escapeHtml(z.zone_name)}')">删除</button>
+                    </div>
+                  </td>`
+                : ""
+            }
+          </tr>
+        `
+        )
+        .join("");
+    }
+
+    function editZone(z) {
+      document.getElementById("editZoneId").value = z.zone_id;
+      document.getElementById("zName").value = z.zone_name;
+      document.getElementById("zType").value = z.pet_type;
+      document.getElementById("zPrice").value = z.daily_price;
+      document.getElementById("zCap").value = z.capacity;
+      document.getElementById("zAvail").value = z.available_slots;
+      document.getElementById("zFac").value = z.facilities || "";
+      document.getElementById("zoneFormTitle").textContent = `编辑分区 #${z.zone_id}`;
+      document.getElementById("zoneSubmitBtn").textContent = "保存修改";
+      document.getElementById("cancelZoneBtn").style.display = "inline-flex";
+    }
+
+    function resetZoneForm() {
+      document.getElementById("editZoneId").value = "";
+      document.getElementById("zName").value = "";
+      document.getElementById("zPrice").value = "";
+      document.getElementById("zCap").value = "6";
+      document.getElementById("zAvail").value = "6";
+      document.getElementById("zFac").value = "";
+      document.getElementById("errZName").textContent = "";
+      document.getElementById("errZPrice").textContent = "";
+      document.getElementById("errZCap").textContent = "";
+      document.getElementById("errZAvail").textContent = "";
+      document.getElementById("zoneFormTitle").textContent = "新增寄养分区";
+      document.getElementById("zoneSubmitBtn").textContent = "添加分区";
+      document.getElementById("cancelZoneBtn").style.display = "none";
+    }
+
+    document.getElementById("zoneForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideAlert("zoneAlert");
+      const id = document.getElementById("editZoneId").value;
+      const zone_name = document.getElementById("zName").value.trim();
+      const pet_type = document.getElementById("zType").value;
+      const daily_price = document.getElementById("zPrice").value;
+      const capacity = document.getElementById("zCap").value;
+      const available_slots = document.getElementById("zAvail").value;
+      const facilities = document.getElementById("zFac").value.trim();
+
+      let valid = true;
+      document.getElementById("errZName").textContent = zone_name ? "" : "分区名称不能为空";
+      if (!zone_name) valid = false;
+      if (daily_price === "" || Number(daily_price) < 0) {
+        document.getElementById("errZPrice").textContent = "单价不能为负";
+        valid = false;
+      } else document.getElementById("errZPrice").textContent = "";
+      if (!capacity || Number(capacity) <= 0) {
+        document.getElementById("errZCap").textContent = "总房位须大于 0";
+        valid = false;
+      } else document.getElementById("errZCap").textContent = "";
+      if (available_slots === "" || Number(available_slots) < 0 || Number(available_slots) > Number(capacity)) {
+        document.getElementById("errZAvail").textContent = "空闲房位须在 0 到总房位之间";
+        valid = false;
+      } else document.getElementById("errZAvail").textContent = "";
+      if (!valid) return;
+
+      try {
+        const res = await apiFetch(id ? `/api/zones/${id}` : "/api/zones", {
+          method: id ? "PUT" : "POST",
+          body: JSON.stringify({
+            zone_name,
+            pet_type,
+            daily_price: Number(daily_price),
+            capacity: Number(capacity),
+            available_slots: Number(available_slots),
+            facilities,
+          }),
+        });
+        showAlert("zoneAlert", res.message, "success");
+        resetZoneForm();
+        await loadZones();
+      } catch (err) {
+        showAlert("zoneAlert", err.message, "error");
+      }
+    });
+
+    async function deleteZone(id, name) {
+      if (!confirm(`确定要删除分区「${name}」吗？\n若该分区存在历史订单，将受外键约束保护拒绝删除。`)) return;
+      hideAlert("zoneAlert");
+      try {
+        const res = await apiFetch(`/api/zones/${id}`, { method: "DELETE" });
+        showAlert("zoneAlert", res.message, "success");
+        await loadZones();
+      } catch (err) {
+        showAlert("zoneAlert", err.message, "error");
+      }
+    }
+  </script>
+</body>
+</html>

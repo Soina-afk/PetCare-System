@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>登录 - PetCare 宠物寄养与健康护理档案管理系统</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="login-page">
+  <main class="login-box">
+    <div style="text-align:center; margin-bottom:20px;">
+      <span class="brand-badge" style="font-size:14px;">PetCare</span>
+      <h1 style="font-size:22px; margin-top:10px;">宠物寄养与健康护理系统</h1>
+      <p class="page-subtitle">PetCare 宠物健康档案 · 寄养预约与护理结算平台</p>
+    </div>
+
+    <div class="tab-row">
+      <button type="button" class="tab-btn active" id="tabLoginBtn" onclick="switchTab('login')">账号登录</button>
+      <button type="button" class="tab-btn" id="tabRegBtn" onclick="switchTab('register')">宠主注册</button>
+    </div>
+
+    <div id="authAlert" class="alert"></div>
+
+    <form id="loginForm" novalidate>
+      <div class="form-group" style="margin-bottom:14px;">
+        <label for="loginUser">登录账号<span class="req">*</span></label>
+        <input type="text" id="loginUser" placeholder="请输入用户名，如 owner01 或 admin" />
+        <span class="field-error" id="errLoginUser"></span>
+      </div>
+      <div class="form-group" style="margin-bottom:18px;">
+        <label for="loginPass">登录密码<span class="req">*</span></label>
+        <input type="password" id="loginPass" placeholder="请输入密码（演示密码 123456）" />
+        <span class="field-error" id="errLoginPass"></span>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">登 录</button>
+    </form>
+
+    <form id="registerForm" style="display:none;" novalidate>
+      <div class="form-group" style="margin-bottom:12px;">
+        <label for="regUser">用户名<span class="req">*</span></label>
+        <input type="text" id="regUser" placeholder="如 owner05" />
+        <span class="field-error" id="errRegUser"></span>
+      </div>
+      <div class="form-group" style="margin-bottom:12px;">
+        <label for="regName">真实姓名<span class="req">*</span></label>
+        <input type="text" id="regName" placeholder="请输入宠主姓名" />
+        <span class="field-error" id="errRegName"></span>
+      </div>
+      <div class="form-group" style="margin-bottom:12px;">
+        <label for="regPhone">联系电话<span class="req">*</span></label>
+        <input type="text" id="regPhone" placeholder="用于寄养紧急联系" />
+        <span class="field-error" id="errRegPhone"></span>
+      </div>
+      <div class="form-group" style="margin-bottom:12px;">
+        <label for="regAddr">联系地址</label>
+        <input type="text" id="regAddr" value="校内/市区自送" />
+      </div>
+      <div class="form-group" style="margin-bottom:18px;">
+        <label for="regPass">设置密码（至少6位）<span class="req">*</span></label>
+        <input type="password" id="regPass" placeholder="至少6位字符" />
+        <span class="field-error" id="errRegPass"></span>
+      </div>
+      <button type="submit" class="btn btn-success" style="width:100%;">注册宠主账号</button>
+    </form>
+
+    <div class="demo-box">
+      <div style="font-weight:600; margin-bottom:8px;">快速体验演示账号（密码均为 123456）：</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-outline" onclick="fillDemo('owner01', '123456')">宠物主人 (owner01)</button>
+        <button type="button" class="btn btn-sm btn-outline" onclick="fillDemo('admin', '123456')">门店管理员 (admin)</button>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script>
+    if (getToken() && getCurrentUser()) window.location.href = "/index.html";
+
+    function switchTab(tab) {
+      hideAlert("authAlert");
+      const isLogin = tab === "login";
+      document.getElementById("loginForm").style.display = isLogin ? "block" : "none";
+      document.getElementById("registerForm").style.display = isLogin ? "none" : "block";
+      document.getElementById("tabLoginBtn").classList.toggle("active", isLogin);
+      document.getElementById("tabRegBtn").classList.toggle("active", !isLogin);
+    }
+
+    function fillDemo(u, p) {
+      switchTab("login");
+      document.getElementById("loginUser").value = u;
+      document.getElementById("loginPass").value = p;
+      document.getElementById("errLoginUser").textContent = "";
+      document.getElementById("errLoginPass").textContent = "";
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideAlert("authAlert");
+      const username = document.getElementById("loginUser").value.trim();
+      const password = document.getElementById("loginPass").value.trim();
+      document.getElementById("errLoginUser").textContent = username ? "" : "请输入账号";
+      document.getElementById("errLoginPass").textContent = password ? "" : "请输入密码";
+      if (!username || !password) return;
+
+      try {
+        const res = await apiFetch("/api/login", { method: "POST", body: JSON.stringify({ username, password }) });
+        saveAuth(res.token, res.user);
+        window.location.href = "/index.html";
+      } catch (err) {
+        showAlert("authAlert", err.message, "error");
+      }
+    });
+
+    document.getElementById("registerForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideAlert("authAlert");
+      const username = document.getElementById("regUser").value.trim();
+      const real_name = document.getElementById("regName").value.trim();
+      const phone = document.getElementById("regPhone").value.trim();
+      const address = document.getElementById("regAddr").value.trim();
+      const password = document.getElementById("regPass").value.trim();
+
+      document.getElementById("errRegUser").textContent = username ? "" : "用户名不能为空";
+      document.getElementById("errRegName").textContent = real_name ? "" : "真实姓名不能为空";
+      document.getElementById("errRegPhone").textContent = phone ? "" : "联系电话不能为空";
+      document.getElementById("errRegPass").textContent = password.length >= 6 ? "" : "密码至少 6 位";
+      if (!username || !real_name || !phone || password.length < 6) return;
+
+      try {
+        await apiFetch("/api/register", { method: "POST", body: JSON.stringify({ username, real_name, phone, address, password }) });
+        switchTab("login");
+        document.getElementById("loginUser").value = username;
+        showAlert("authAlert", "注册成功！请使用新账号登录。", "success");
+      } catch (err) {
+        showAlert("authAlert", err.message, "error");
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>寄养预约与结算 - PetCare</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header id="navbar" class="topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div>
+        <h1 id="pageTitle">宠物寄养预约与订单管理</h1>
+        <p class="page-subtitle" id="pageSub">在线预约寄养房型、选择护理套餐，管理员办理入住与离店结算</p>
+      </div>
+    </div>
+
+    <div id="orderAlert" class="alert"></div>
+
+    <section class="card">
+      <div class="card-title">提交寄养预约</div>
+      <form id="orderForm" novalidate>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="oPet">选择寄养宠物<span class="req">*</span></label>
+            <select id="oPet">
+              <option value="">-- 请选择宠物 --</option>
+            </select>
+            <span class="field-error" id="errOPet"></span>
+          </div>
+          <div class="form-group">
+            <label for="oZone">选择寄养分区/房型<span class="req">*</span></label>
+            <select id="oZone">
+              <option value="">-- 请选择空闲房型 --</option>
+            </select>
+            <span class="field-error" id="errOZone"></span>
+          </div>
+          <div class="form-group">
+            <label for="oPackage">护理套餐<span class="req">*</span></label>
+            <select id="oPackage">
+              <option value="基础寄养">基础寄养（+¥0）</option>
+              <option value="精致洗护">精致洗护（+¥80）</option>
+              <option value="医疗陪护">医疗陪护（+¥150）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="oInDate">预计入住日期<span class="req">*</span></label>
+            <input type="date" id="oInDate" />
+            <span class="field-error" id="errInDate"></span>
+          </div>
+          <div class="form-group">
+            <label for="oOutDate">预计离店日期<span class="req">*</span></label>
+            <input type="date" id="oOutDate" />
+            <span class="field-error" id="errOutDate"></span>
+          </div>
+          <div class="form-group">
+            <label>预估总费用</label>
+            <div id="feePreview" style="padding:9px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:7px; font-weight:700; color:#0d9488;">
+              ¥0.00
+            </div>
+          </div>
+        </div>
+        <div class="form-group" style="margin-top:14px;">
+          <label for="oRemark">护理要求与喂养备注</label>
+          <textarea id="oRemark" rows="2" placeholder="选填：如自带粮食克数、特殊陪伴要求"></textarea>
+        </div>
+        <div style="margin-top:14px;">
+          <button type="submit" class="btn btn-primary">提交寄养预约</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-title">寄养订单筛选（4表连接查询 + WHERE 多条件组合）</div>
+      <form id="orderFilterForm" class="filter-form">
+        <div class="form-group" style="flex:1; min-width:180px;">
+          <label for="fOrderKw">关键词（宠物/编号/主人/分区）</label>
+          <input type="text" id="fOrderKw" placeholder="输入关键词搜索" />
+        </div>
+        <div class="form-group" style="min-width:140px;">
+          <label for="fOrderStatus">订单状态</label>
+          <select id="fOrderStatus">
+            <option value="">全部状态</option>
+            <option value="pending">待确认入住</option>
+            <option value="boarding">寄养中</option>
+            <option value="completed">已结清离店</option>
+            <option value="cancelled">已取消</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="fDateFrom">入住起始日期</label>
+          <input type="date" id="fDateFrom" />
+        </div>
+        <div class="form-group">
+          <label for="fDateTo">入住截止日期</label>
+          <input type="date" id="fDateTo" />
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="submit" class="btn btn-primary">筛选订单</button>
+          <button type="button" class="btn btn-outline" onclick="resetOrderFilters()">重置</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span id="tableTitle">寄养订单列表</span>
+        <span class="page-subtitle" id="orderCount">共 0 条</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>订单ID</th>
+              <th>宠主</th>
+              <th>宠物档案</th>
+              <th>寄养分区</th>
+              <th>入住 ~ 离店</th>
+              <th>护理套餐</th>
+              <th>总费用</th>
+              <th>状态 / 经办人</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="orderTbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">PetCare 宠物寄养与健康护理档案管理系统 · 数据库综合实训项目</footer>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const user = requireLogin();
+    const pkgExtra = { "基础寄养": 0, "精致洗护": 80, "医疗陪护": 150 };
+    let zonePriceMap = {};
+
+    if (user) {
+      renderNavbar("orders");
+      if (user.role === "admin") {
+        document.getElementById("pageTitle").textContent = "全店寄养入住登记与结算管理";
+        document.getElementById("pageSub").textContent = "管理员可为预约订单办理入住、结清离店并管理历史订单";
+        document.getElementById("tableTitle").textContent = "全店寄养订单台账";
+      }
+      setDefaultDates();
+      initOrdersPage();
+    }
+
+    function setDefaultDates() {
+      const today = new Date();
+      const out = new Date(today.getTime() + 3 * 86400000);
+      document.getElementById("oInDate").value = today.toISOString().slice(0, 10);
+      document.getElementById("oOutDate").value = out.toISOString().slice(0, 10);
+    }
+
+    async function initOrdersPage() {
+      await Promise.all([loadPetsSelect(), loadZonesSelect()]);
+      const prePet = new URLSearchParams(window.location.search).get("pet_id");
+      if (prePet) document.getElementById("oPet").value = prePet;
+      updateFeePreview();
+      await loadOrders();
+    }
+
+    async function loadPetsSelect() {
+      const res = await apiFetch("/api/pets");
+      const sel = document.getElementById("oPet");
+      sel.innerHTML = '<option value="">-- 请选择宠物 --</option>';
+      res.pets.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.pet_id;
+        opt.textContent = `${p.pet_name} (${p.species}·${p.breed}, 主人:${p.owner_name})`;
+        sel.appendChild(opt);
+      });
+    }
+
+    async function loadZonesSelect() {
+      const res = await apiFetch("/api/zones");
+      const sel = document.getElementById("oZone");
+      sel.innerHTML = '<option value="">-- 请选择空闲房型 --</option>';
+      zonePriceMap = {};
+      res.zones
+        .filter((z) => z.available_slots > 0)
+        .forEach((z) => {
+          zonePriceMap[z.zone_id] = Number(z.daily_price);
+          const opt = document.createElement("option");
+          opt.value = z.zone_id;
+          opt.textContent = `${z.zone_name} (${z.pet_type}, ¥${Number(z.daily_price).toFixed(0)}/天, 余${z.available_slots}位)`;
+          sel.appendChild(opt);
+        });
+    }
+
+    function updateFeePreview() {
+      const zid = document.getElementById("oZone").value;
+      const pkg = document.getElementById("oPackage").value;
+      const d1 = document.getElementById("oInDate").value;
+      const d2 = document.getElementById("oOutDate").value;
+      if (!zid || !d1 || !d2 || d2 < d1) {
+        document.getElementById("feePreview").textContent = "¥0.00";
+        return;
+      }
+      const days = Math.max(1, Math.round((new Date(d2) - new Date(d1)) / 86400000));
+      const total = days * (zonePriceMap[zid] || 0) + (pkgExtra[pkg] || 0);
+      document.getElementById("feePreview").textContent = `¥${total.toFixed(2)}（${days} 天）`;
+    }
+
+    ["oZone", "oPackage", "oInDate", "oOutDate"].forEach((id) => {
+      document.getElementById(id).addEventListener("change", updateFeePreview);
+    });
+
+    document.getElementById("orderForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideAlert("orderAlert");
+      const pet_id = document.getElementById("oPet").value;
+      const zone_id = document.getElementById("oZone").value;
+      const care_package = document.getElementById("oPackage").value;
+      const checkin_date = document.getElementById("oInDate").value;
+      const checkout_date = document.getElementById("oOutDate").value;
+      const remark = document.getElementById("oRemark").value.trim();
+
+      let valid = true;
+      document.getElementById("errOPet").textContent = pet_id ? "" : "请选择寄养宠物";
+      if (!pet_id) valid = false;
+
+      document.getElementById("errOZone").textContent = zone_id ? "" : "请选择寄养分区";
+      if (!zone_id) valid = false;
+
+      document.getElementById("errInDate").textContent = checkin_date ? "" : "请选择入住日期";
+      if (!checkin_date) valid = false;
+
+      if (!checkout_date) {
+        document.getElementById("errOutDate").textContent = "请选择离店日期";
+        valid = false;
+      } else if (checkin_date && checkout_date < checkin_date) {
+        document.getElementById("errOutDate").textContent = "离店日期不能早于入住日期";
+        valid = false;
+      } else {
+        document.getElementById("errOutDate").textContent = "";
+      }
+
+      if (!valid) return;
+
+      try {
+        const res = await apiFetch("/api/orders", {
+          method: "POST",
+          body: JSON.stringify({
+            pet_id: Number(pet_id),
+            zone_id: Number(zone_id),
+            care_package,
+            checkin_date,
+            checkout_date,
+            remark,
+          }),
+        });
+        showAlert("orderAlert", res.message, "success");
+        document.getElementById("oRemark").value = "";
+        await loadOrders();
+      } catch (err) {
+        showAlert("orderAlert", err.message, "error");
+      }
+    });
+
+    async function loadOrders() {
+      const params = new URLSearchParams();
+      const kw = document.getElementById("fOrderKw").value.trim();
+      const st = document.getElementById("fOrderStatus").value;
+      const df = document.getElementById("fDateFrom").value;
+      const dt = document.getElementById("fDateTo").value;
+      if (kw) params.set("keyword", kw);
+      if (st) params.set("order_status", st);
+      if (df) params.set("date_from", df);
+      if (dt) params.set("date_to", dt);
+
+      const res = await apiFetch(`/api/orders?${params.toString()}`);
+      const list = res.orders;
+      document.getElementById("orderCount").textContent = `共 ${list.length} 条记录`;
+      const tbody = document.getElementById("orderTbody");
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">暂无符合条件的寄养订单</td></tr>`;
+        return;
+      }
+
+      const isAdmin = user.role === "admin";
+      tbody.innerHTML = list
+        .map((r) => {
+          const actions = [];
+          if (isAdmin && r.order_status === "pending") {
+            actions.push(`<button class="btn btn-sm btn-success" onclick="approveOrder(${r.order_id}, 'boarding')">办理入住</button>`);
+            actions.push(`<button class="btn btn-sm btn-danger" onclick="approveOrder(${r.order_id}, 'cancelled')">取消预约</button>`);
+          }
+          if (isAdmin && r.order_status === "boarding") {
+            actions.push(`<button class="btn btn-sm btn-primary" onclick="completeOrder(${r.order_id})">离店结算</button>`);
+          }
+          if (r.order_status === "pending" && (isAdmin || r.user_id === user.user_id)) {
+            actions.push(`<button class="btn btn-sm btn-outline" onclick="deleteOrder(${r.order_id})">撤销</button>`);
+          } else if (isAdmin && (r.order_status === "cancelled" || r.order_status === "completed")) {
+            actions.push(`<button class="btn btn-sm btn-outline" onclick="deleteOrder(${r.order_id})">删除</button>`);
+          }
+
+          return `
+            <tr>
+              <td>#${r.order_id}</td>
+              <td><strong>${escapeHtml(r.owner_name)}</strong><div class="page-subtitle" style="font-size:12px;">${escapeHtml(r.owner_phone)}</div></td>
+              <td><strong>${escapeHtml(r.pet_name)}</strong><div class="page-subtitle" style="font-size:12px;">${escapeHtml(r.species)} · ${escapeHtml(r.pet_code)}</div></td>
+              <td>${escapeHtml(r.zone_name)}</td>
+              <td>
+                ${escapeHtml(r.checkin_date)} ~ ${escapeHtml(r.checkout_date)}
+                ${r.actual_checkout ? `<div style="font-size:12px; color:#059669;">实离: ${escapeHtml(r.actual_checkout)}</div>` : ""}
+              </td>
+              <td>${escapeHtml(r.care_package)}</td>
+              <td><strong>¥${Number(r.total_fee).toFixed(2)}</strong></td>
+              <td>
+                ${orderStatusBadge(r.order_status)}
+                ${r.handler_name ? `<div class="page-subtitle" style="font-size:12px; margin-top:3px;">${escapeHtml(r.handler_name)}</div>` : ""}
+              </td>
+              <td><div style="display:flex; gap:6px; flex-wrap:wrap;">${actions.join("") || "-"}</div></td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
+    document.getElementById("orderFilterForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      loadOrders();
+    });
+
+    function resetOrderFilters() {
+      document.getElementById("fOrderKw").value = "";
+      document.getElementById("fOrderStatus").value = "";
+      document.getElementById("fDateFrom").value = "";
+      document.getElementById("fDateTo").value = "";
+      loadOrders();
+    }
+
+    async function approveOrder(id, action) {
+      const remark = prompt(action === "boarding" ? "入住备注（可选）：" : "请输入取消原因：", action === "boarding" ? "已核对疫苗并入住" : "房位调整");
+      if (remark === null) return;
+      hideAlert("orderAlert");
+      try {
+        const res = await apiFetch(`/api/orders/${id}/approve`, { method: "PUT", body: JSON.stringify({ action, remark }) });
+        showAlert("orderAlert", res.message, "success");
+        await Promise.all([loadZonesSelect(), loadOrders()]);
+      } catch (err) {
+        showAlert("orderAlert", err.message, "error");
+      }
+    }
+
+    async function completeOrder(id) {
+      if (!confirm("确认办理结清离店？系统将自动释放该分区房位。")) return;
+      hideAlert("orderAlert");
+      try {
+        const res = await apiFetch(`/api/orders/${id}/complete`, { method: "PUT", body: "{}" });
+        showAlert("orderAlert", res.message, "success");
+        await Promise.all([loadZonesSelect(), loadOrders()]);
+      } catch (err) {
+        showAlert("orderAlert", err.message, "error");
+      }
+    }
+
+    async function deleteOrder(id) {
+      if (!confirm("确定要撤销/删除该条寄养订单吗？")) return;
+      hideAlert("orderAlert");
+      try {
+        const res = await apiFetch(`/api/orders/${id}`, { method: "DELETE" });
+        showAlert("orderAlert", res.message, "success");
+        await loadOrders();
+      } catch (err) {
+        showAlert("orderAlert", err.message, "error");
+      }
+    }
+  </script>
+</body>
+</html>
