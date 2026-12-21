@@ -81,6 +81,7 @@ function renderNavbar(activePage) {
         <a href="/orders.html" class="${activePage === "orders" ? "active" : ""}">${isAdmin ? "寄养入住与结算" : "我的寄养预约"}</a>
         <a href="/zones.html" class="${activePage === "zones" ? "active" : ""}">寄养房型分区</a>
         <a href="/pet_form.html" class="${activePage === "pet_form" ? "active" : ""}">+ 新增宠物档案</a>
+        ${isAdmin ? `<a href="/logs.html" class="${activePage === "logs" ? "active" : ""}">操作修改记录</a>` : ""}
       </nav>
       <div class="user-area">
         <span>${escapeHtml(user.real_name)}</span>

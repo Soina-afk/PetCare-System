@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>操作修改记录 - PetCare</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header id="navbar" class="topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div>
+        <h1>系统操作与修改记录（审计日志）</h1>
+        <p class="page-subtitle">实时追踪所有用户的新增、修改、删除、预约、入住与结算操作（仅管理员可见）</p>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="loadLogs()">刷新最新记录</button>
+    </div>
+
+    <div id="logAlert" class="alert"></div>
+
+    <section class="card">
+      <div class="card-title">日志筛选</div>
+      <form id="logFilterForm" class="filter-form">
+        <div class="form-group" style="flex:1; min-width:200px;">
+          <label for="fLogKw">关键词（操作人/账号/详细内容）</label>
+          <input type="text" id="fLogKw" placeholder="例如：奶糖 / owner01 / 体重" />
+        </div>
+        <div class="form-group" style="min-width:160px;">
+          <label for="fLogAction">操作类型</label>
+          <select id="fLogAction">
+            <option value="">全部操作</option>
+            <option value="注册账号">注册账号</option>
+            <option value="新增宠物">新增宠物</option>
+            <option value="修改宠物">修改宠物</option>
+            <option value="删除宠物">删除宠物</option>
+            <option value="提交寄养预约">提交寄养预约</option>
+            <option value="办理入住">办理入住</option>
+            <option value="离店结算">离店结算</option>
+            <option value="取消预约">取消预约</option>
+            <option value="撤销/删除订单">撤销/删除订单</option>
+            <option value="新增分区">新增分区</option>
+            <option value="修改分区">修改分区</option>
+            <option value="删除分区">删除分区</option>
+            <option value="修改密码">修改密码</option>
+          </select>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="submit" class="btn btn-primary">筛选</button>
+          <button type="button" class="btn btn-outline" onclick="resetLogFilter()">重置</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>最近操作记录（最多显示 200 条）</span>
+        <span class="page-subtitle" id="logCount">共 0 条</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>日志ID</th>
+              <th>操作时间</th>
+              <th>操作人</th>
+              <th>操作类型</th>
+              <th>对象类型</th>
+              <th>详细修改内容</th>
+            </tr>
+          </thead>
+          <tbody id="logTbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">PetCare 宠物寄养与健康护理档案管理系统 · 数据库综合实训项目</footer>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const user = requireLogin();
+    if (user) {
+      if (user.role !== "admin") {
+        alert("权限不足：仅门店管理员可查看操作修改记录");
+        window.location.href = "/index.html";
+      }
+      renderNavbar("logs");
+      loadLogs();
+    }
+
+    async function loadLogs() {
+      const params = new URLSearchParams();
+      const kw = document.getElementById("fLogKw").value.trim();
+      const act = document.getElementById("fLogAction").value;
+      if (kw) params.set("keyword", kw);
+      if (act) params.set("action", act);
+
+      try {
+        const res = await apiFetch(`/api/audit-logs?${params.toString()}`);
+        const list = res.logs || [];
+        document.getElementById("logCount").textContent = `共 ${list.length} 条记录`;
+        const tbody = document.getElementById("logTbody");
+        if (!list.length) {
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:24px;">暂无操作记录</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = list
+          .map(
+            (r) => `
+            <tr>
+              <td>#${r.log_id}</td>
+              <td style="white-space:nowrap;">${escapeHtml(r.created_at)}</td>
+              <td><strong>${escapeHtml(r.real_name)}</strong> <span class="page-subtitle">(${escapeHtml(r.username)})</span></td>
+              <td><span class="badge badge-blue">${escapeHtml(r.action)}</span></td>
+              <td><code>${escapeHtml(r.target_type)}</code></td>
+              <td>${escapeHtml(r.detail)}</td>
+            </tr>
+          `
+          )
+          .join("");
+      } catch (err) {
+        showAlert("logAlert", err.message, "error");
+      }
+    }
+
+    document.getElementById("logFilterForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      loadLogs();
+    });
+
+    function resetLogFilter() {
+      document.getElementById("fLogKw").value = "";
+      document.getElementById("fLogAction").value = "";
+      loadLogs();
+    }
+  </script>
+</body>
+</html>

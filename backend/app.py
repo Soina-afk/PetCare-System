@@ -10,17 +10,29 @@ import mimetypes
 import os
 import secrets
 import sqlite3
+import ssl
 import time
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+try:
+    import pg8000.dbapi as pg_dbapi
+except ImportError:
+    pg_dbapi = None
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "database", "petcare.db")
 SCHEMA_PATH = os.path.join(BASE_DIR, "database", "schema_sqlite.sql")
+PG_SCHEMA_PATH = os.path.join(BASE_DIR, "database", "schema_postgres.sql")
 SEED_PATH = os.path.join(BASE_DIR, "database", "seed_data.sql")
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+USE_POSTGRES = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
+INTEGRITY_ERRORS = (sqlite3.IntegrityError, pg_dbapi.IntegrityError) if pg_dbapi else (sqlite3.IntegrityError,)
 
 SESSIONS = {}
 LOGIN_FAILURES = {}
@@ -33,6 +45,14 @@ PACKAGE_EXTRA = {
     "精致洗护": 80.0,
     "医疗陪护": 150.0,
 }
+
+
+def json_default(obj):
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
 
 def hash_password(password: str) -> str:
@@ -54,14 +74,149 @@ def verify_password(password: str, stored_hash: str) -> tuple[bool, bool]:
     return hmac.compare_digest(legacy, stored_hash), True
 
 
-def get_conn() -> sqlite3.Connection:
+class DictCursor:
+    def __init__(self, cur, is_pg: bool):
+        self._cur = cur
+        self._is_pg = is_pg
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    @property
+    def lastrowid(self):
+        return self._cur.lastrowid
+
+    def _to_dict(self, row):
+        if row is None:
+            return None
+        if not self._is_pg:
+            return dict(row)
+        cols = [d[0] for d in self._cur.description]
+        return dict(zip(cols, row))
+
+    def fetchone(self):
+        return self._to_dict(self._cur.fetchone())
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        if not self._is_pg:
+            return [dict(r) for r in rows]
+        cols = [d[0] for d in self._cur.description]
+        return [dict(zip(cols, r)) for r in rows]
+
+
+class DBConn:
+    def __init__(self, raw_conn, is_pg: bool):
+        self._conn = raw_conn
+        self._is_pg = is_pg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type:
+            self._conn.rollback()
+        else:
+            self._conn.commit()
+        self._conn.close()
+
+    def execute(self, sql: str, params=()):
+        cur = self._conn.cursor()
+        if self._is_pg:
+            sql = sql.replace("?", "%s")
+        cur.execute(sql, tuple(params))
+        return DictCursor(cur, self._is_pg)
+
+    def insert_returning_id(self, sql: str, params, pk_col: str) -> int:
+        if self._is_pg:
+            cur = self.execute(f"{sql} RETURNING {pk_col}", params)
+            row = cur.fetchone()
+            return row[pk_col]
+        cur = self.execute(sql, params)
+        return cur.lastrowid
+
+    def commit(self):
+        self._conn.commit()
+
+
+def _connect_pg():
+    if not pg_dbapi:
+        raise RuntimeError("检测到 DATABASE_URL，但未安装 pg8000，请运行 pip install pg8000")
+    u = urlparse(DATABASE_URL)
+    ssl_ctx = None
+    qs = parse_qs(u.query)
+    ssl_mode = qs.get("sslmode", [""])[0]
+    if ssl_mode in ("require", "verify-ca", "verify-full") or ("neon.tech" in (u.hostname or "")) or ("render.com" in (u.hostname or "")):
+        ssl_ctx = ssl.create_default_context()
+    return pg_dbapi.connect(
+        user=u.username,
+        password=u.password,
+        host=u.hostname,
+        port=u.port or 5432,
+        database=u.path.lstrip("/"),
+        ssl_context=ssl_ctx,
+    )
+
+
+def get_conn() -> DBConn:
+    if USE_POSTGRES:
+        return DBConn(_connect_pg(), True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    return conn
+    return DBConn(conn, False)
+
+
+def write_audit_log(conn: DBConn, user: dict, action: str, target_type: str, detail: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO audit_logs (user_id, username, real_name, action, target_type, detail)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (user.get("user_id"), user.get("username", "system"), user.get("real_name", "系统"), action, target_type, detail),
+    )
+
+
+def _split_sql_statements(sql_text: str) -> list[str]:
+    stmts = []
+    cur = []
+    for line in sql_text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("--"):
+            continue
+        cur.append(line)
+        if s.endswith(";"):
+            stmts.append("\n".join(cur))
+            cur = []
+    if cur:
+        stmts.append("\n".join(cur))
+    return stmts
 
 
 def init_database() -> None:
+    admin_pwd = os.environ.get("ADMIN_PASSWORD", "PetCare@2026")
+    if USE_POSTGRES:
+        with get_conn() as conn:
+            exists = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users'"
+            ).fetchone()["cnt"]
+            if exists > 0:
+                print("[PetCare] 已连接云端 PostgreSQL 数据库")
+                return
+            with open(PG_SCHEMA_PATH, "r", encoding="utf-8") as f:
+                for stmt in _split_sql_statements(f.read()):
+                    conn.execute(stmt)
+            with open(SEED_PATH, "r", encoding="utf-8") as f:
+                for stmt in _split_sql_statements(f.read()):
+                    conn.execute(stmt)
+            conn.execute("UPDATE users SET password_hash = ? WHERE role = 'admin'", (hash_password(admin_pwd),))
+            # 同步 PostgreSQL 自增序列
+            for tbl, pk in [("users", "user_id"), ("kennel_zones", "zone_id"), ("pets", "pet_id"), ("boarding_orders", "order_id")]:
+                conn.execute(f"SELECT setval(pg_get_serial_sequence('{tbl}', '{pk}'), COALESCE((SELECT MAX({pk}) FROM {tbl}), 1))")
+            print("[PetCare] 云端 PostgreSQL 数据库建表与初始数据导入完成")
+        return
+
     if os.path.exists(DB_PATH):
         return
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -71,13 +226,12 @@ def init_database() -> None:
             conn.executescript(f.read())
         with open(SEED_PATH, "r", encoding="utf-8") as f:
             conn.executescript(f.read())
-        admin_pwd = os.environ.get("ADMIN_PASSWORD", "PetCare@2026")
         conn.execute(
             "UPDATE users SET password_hash = ? WHERE role = 'admin'",
             (hash_password(admin_pwd),),
         )
         conn.commit()
-        print(f"[PetCare] 数据库初始化成功: {DB_PATH}")
+        print(f"[PetCare] 本地 SQLite 数据库初始化成功: {DB_PATH}")
     finally:
         conn.close()
 
@@ -93,7 +247,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
         print(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} - {format % args}")
 
     def send_json(self, status_code: int, payload: dict) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, default=json_default).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -437,6 +591,31 @@ class PetCareHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.OK, {"orders": rows})
             return
 
+        if path == "/api/audit-logs":
+            admin = self.require_admin()
+            if not admin:
+                return
+            keyword = query.get("keyword", [""])[0].strip()
+            action = query.get("action", [""])[0].strip()
+            sql = """
+                SELECT log_id, user_id, username, real_name, action, target_type, detail, created_at
+                FROM audit_logs
+                WHERE 1=1
+            """
+            params = []
+            if keyword:
+                sql += " AND (username LIKE ? OR real_name LIKE ? OR detail LIKE ?)"
+                lk = f"%{keyword}%"
+                params.extend([lk, lk, lk])
+            if action:
+                sql += " AND action = ?"
+                params.append(action)
+            sql += " ORDER BY log_id DESC LIMIT 200"
+            with get_conn() as conn:
+                rows = rows_to_list(conn.execute(sql, params).fetchall())
+            self.send_json(HTTPStatus.OK, {"logs": rows})
+            return
+
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "API 接口不存在"})
 
     # ---------------- API POST ----------------
@@ -514,6 +693,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "原密码不正确"})
                     return
                 conn.execute("UPDATE users SET password_hash = ? WHERE user_id = ?", (hash_password(new_pwd), user["user_id"]))
+                write_audit_log(conn, user, "修改密码", "user", f"账号 {user['username']} 修改了登录密码")
                 conn.commit()
             self.send_json(HTTPStatus.OK, {"message": "密码修改成功"})
             return
@@ -539,13 +719,15 @@ class PetCareHandler(BaseHTTPRequestHandler):
                 return
             try:
                 with get_conn() as conn:
-                    conn.execute(
+                    new_uid = conn.insert_returning_id(
                         "INSERT INTO users (username, password_hash, real_name, role, phone, address) VALUES (?, ?, ?, 'owner', ?, ?)",
                         (username, hash_password(password), real_name, phone, address),
+                        "user_id",
                     )
+                    write_audit_log(conn, {"user_id": new_uid, "username": username, "real_name": real_name}, "注册账号", "user", f"新宠主 {real_name}({username}) 注册成功")
                     conn.commit()
                 self.send_json(HTTPStatus.CREATED, {"message": "宠主账号注册成功，请登录"})
-            except sqlite3.IntegrityError:
+            except INTEGRITY_ERRORS:
                 self.send_json(HTTPStatus.CONFLICT, {"error": f"用户名 {username} 已存在"})
             return
 
@@ -559,7 +741,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
                 return
             try:
                 with get_conn() as conn:
-                    cur = conn.execute(
+                    zone_id = conn.insert_returning_id(
                         """
                         INSERT INTO kennel_zones (zone_name, pet_type, daily_price, capacity, available_slots, facilities)
                         VALUES (?, ?, ?, ?, ?, ?)
@@ -572,10 +754,12 @@ class PetCareHandler(BaseHTTPRequestHandler):
                             int(data["available_slots"]),
                             str(data.get("facilities", "")).strip(),
                         ),
+                        "zone_id",
                     )
+                    write_audit_log(conn, admin, "新增分区", "zone", f"新增寄养分区「{data['zone_name'].strip()}」(ID:{zone_id})")
                     conn.commit()
-                self.send_json(HTTPStatus.CREATED, {"zone_id": cur.lastrowid, "message": "寄养分区添加成功"})
-            except sqlite3.IntegrityError:
+                self.send_json(HTTPStatus.CREATED, {"zone_id": zone_id, "message": "寄养分区添加成功"})
+            except INTEGRITY_ERRORS:
                 self.send_json(HTTPStatus.CONFLICT, {"error": f"分区名称 '{data['zone_name']}' 已存在"})
             return
 
@@ -590,7 +774,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
             owner_id = int(data["owner_id"]) if (user["role"] == "admin" and data.get("owner_id")) else user["user_id"]
             try:
                 with get_conn() as conn:
-                    cur = conn.execute(
+                    pet_id = conn.insert_returning_id(
                         """
                         INSERT INTO pets
                             (pet_code, pet_name, species, breed, owner_id, age_months, weight_kg, vaccine_status, checkup_date, health_notes)
@@ -608,10 +792,12 @@ class PetCareHandler(BaseHTTPRequestHandler):
                             data["checkup_date"].strip(),
                             str(data.get("health_notes", "")).strip(),
                         ),
+                        "pet_id",
                     )
+                    write_audit_log(conn, user, "新增宠物", "pet", f"新建宠物档案「{data['pet_name'].strip()}」({data['pet_code'].strip()})")
                     conn.commit()
-                self.send_json(HTTPStatus.CREATED, {"pet_id": cur.lastrowid, "message": "宠物健康档案创建成功"})
-            except sqlite3.IntegrityError as e:
+                self.send_json(HTTPStatus.CREATED, {"pet_id": pet_id, "message": "宠物健康档案创建成功"})
+            except INTEGRITY_ERRORS as e:
                 self.send_json(HTTPStatus.CONFLICT, {"error": f"档案编号重复或所属主人不存在: {e}"})
             return
 
@@ -664,17 +850,19 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     return
 
                 total_fee = round(days * float(zone["daily_price"]) + PACKAGE_EXTRA[care_package], 2)
-                cur = conn.execute(
+                order_id = conn.insert_returning_id(
                     """
                     INSERT INTO boarding_orders
                         (user_id, pet_id, zone_id, checkin_date, checkout_date, care_package, total_fee, order_status, remark)
                     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
                     """,
                     (pet["owner_id"], pet_id, zone_id, checkin_date, checkout_date, care_package, total_fee, remark),
+                    "order_id",
                 )
+                write_audit_log(conn, user, "提交寄养预约", "order", f"预约分区「{zone['zone_name']}」，宠物ID:{pet_id}，{checkin_date}~{checkout_date}，费用¥{total_fee:.2f}")
                 conn.commit()
             self.send_json(HTTPStatus.CREATED, {
-                "order_id": cur.lastrowid,
+                "order_id": order_id,
                 "total_fee": total_fee,
                 "message": f"寄养预约已提交（预计 {days} 天，费用 ¥{total_fee:.2f}），等待管理员确认入住",
             })
@@ -721,12 +909,14 @@ class PetCareHandler(BaseHTTPRequestHandler):
                             zone_id,
                         ),
                     )
+                    if cur.rowcount > 0:
+                        write_audit_log(conn, admin, "修改分区", "zone", f"更新寄养分区「{data['zone_name'].strip()}」(ID:{zone_id})")
                     conn.commit()
                 if cur.rowcount == 0:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "分区不存在"})
                     return
                 self.send_json(HTTPStatus.OK, {"message": "寄养分区信息已更新"})
-            except sqlite3.IntegrityError:
+            except INTEGRITY_ERRORS:
                 self.send_json(HTTPStatus.CONFLICT, {"error": f"分区名称 '{data['zone_name']}' 已存在"})
             return
 
@@ -774,8 +964,9 @@ class PetCareHandler(BaseHTTPRequestHandler):
                             pet_id,
                         ),
                     )
+                    write_audit_log(conn, user, "修改宠物", "pet", f"修改宠物「{data['pet_name'].strip()}」(ID:{pet_id})：体重{data['weight_kg']}kg，疫苗{data.get('vaccine_status', '已接种')}")
                     conn.commit()
-                except sqlite3.IntegrityError as e:
+                except INTEGRITY_ERRORS as e:
                     self.send_json(HTTPStatus.CONFLICT, {"error": f"修改失败（编号重复或约束冲突）: {e}"})
                     return
             self.send_json(HTTPStatus.OK, {"message": "宠物档案已更新"})
@@ -821,6 +1012,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     "UPDATE boarding_orders SET order_status = ?, handled_by = ?, remark = ? WHERE order_id = ?",
                     (action, admin["user_id"], remark or ("已办理入住" if action == "boarding" else "门店取消预约"), order_id),
                 )
+                write_audit_log(conn, admin, "办理入住" if action == "boarding" else "取消预约", "order", f"订单 #{order_id} 状态变更为 {action}")
                 conn.commit()
             self.send_json(HTTPStatus.OK, {"message": "办理入住成功，房位已扣减" if action == "boarding" else "订单已取消"})
             return
@@ -852,9 +1044,10 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     (today, admin["user_id"], order_id),
                 )
                 conn.execute(
-                    "UPDATE kennel_zones SET available_slots = MIN(capacity, available_slots + 1) WHERE zone_id = ?",
+                    "UPDATE kennel_zones SET available_slots = CASE WHEN available_slots + 1 > capacity THEN capacity ELSE available_slots + 1 END WHERE zone_id = ?",
                     (order["zone_id"],),
                 )
+                write_audit_log(conn, admin, "离店结算", "order", f"订单 #{order_id} 已结清离店并释放分区(ID:{order['zone_id']})房位")
                 conn.commit()
             self.send_json(HTTPStatus.OK, {"message": "已办理结清离店，寄养房位已释放"})
             return
@@ -875,12 +1068,14 @@ class PetCareHandler(BaseHTTPRequestHandler):
             try:
                 with get_conn() as conn:
                     cur = conn.execute("DELETE FROM kennel_zones WHERE zone_id = ?", (zone_id,))
+                    if cur.rowcount > 0:
+                        write_audit_log(conn, admin, "删除分区", "zone", f"删除寄养分区 ID:{zone_id}")
                     conn.commit()
                 if cur.rowcount == 0:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "分区不存在"})
                     return
                 self.send_json(HTTPStatus.OK, {"message": "寄养分区已删除"})
-            except sqlite3.IntegrityError:
+            except INTEGRITY_ERRORS:
                 self.send_json(HTTPStatus.CONFLICT, {"error": "该分区存在历史寄养订单，受外键约束保护不可删除"})
             return
 
@@ -894,7 +1089,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "无效的宠物ID"})
                 return
             with get_conn() as conn:
-                pet = conn.execute("SELECT owner_id FROM pets WHERE pet_id = ?", (pet_id,)).fetchone()
+                pet = conn.execute("SELECT owner_id, pet_name FROM pets WHERE pet_id = ?", (pet_id,)).fetchone()
                 if not pet:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "宠物档案不存在"})
                     return
@@ -903,8 +1098,9 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     return
                 try:
                     conn.execute("DELETE FROM pets WHERE pet_id = ?", (pet_id,))
+                    write_audit_log(conn, user, "删除宠物", "pet", f"删除宠物档案「{pet['pet_name']}」(ID:{pet_id})")
                     conn.commit()
-                except sqlite3.IntegrityError:
+                except INTEGRITY_ERRORS:
                     self.send_json(HTTPStatus.CONFLICT, {"error": "该宠物存在寄养订单记录，受外键约束保护不可删除"})
                     return
             self.send_json(HTTPStatus.OK, {"message": "宠物档案已删除"})
@@ -935,6 +1131,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "寄养中订单不可直接删除，请先办理离店结算"})
                     return
                 conn.execute("DELETE FROM boarding_orders WHERE order_id = ?", (order_id,))
+                write_audit_log(conn, user, "撤销/删除订单", "order", f"删除/撤销寄养订单 #{order_id}")
                 conn.commit()
             self.send_json(HTTPStatus.OK, {"message": "寄养订单已撤销/删除"})
             return

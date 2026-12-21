@@ -5,6 +5,7 @@
 
 PRAGMA foreign_keys = ON;
 
+DROP TABLE IF EXISTS audit_logs;
 DROP TABLE IF EXISTS boarding_orders;
 DROP TABLE IF EXISTS pets;
 DROP TABLE IF EXISTS kennel_zones;
@@ -82,6 +83,22 @@ CREATE TABLE boarding_orders (
         ON DELETE RESTRICT,
     CONSTRAINT fk_order_handler
         FOREIGN KEY (handled_by) REFERENCES users(user_id)
+        ON UPDATE CASCADE
+        ON DELETE SET NULL
+);
+
+-- 5. 操作审计日志表 (audit_logs)
+CREATE TABLE audit_logs (
+    log_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER,
+    username    VARCHAR(50) NOT NULL,
+    real_name   VARCHAR(50) NOT NULL,
+    action      VARCHAR(40) NOT NULL,
+    target_type VARCHAR(30) NOT NULL,
+    detail      TEXT        NOT NULL,
+    created_at  DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_log_user
+        FOREIGN KEY (user_id) REFERENCES users(user_id)
         ON UPDATE CASCADE
         ON DELETE SET NULL
 );
