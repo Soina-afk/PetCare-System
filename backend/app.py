@@ -255,7 +255,10 @@ class PetCareHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", 0))
@@ -317,7 +320,7 @@ class PetCareHandler(BaseHTTPRequestHandler):
         self.handle_api_delete(urlparse(self.path).path)
 
     def serve_static(self, path: str) -> None:
-        rel_path = "index.html" if path in ("/", "") else path.lstrip("/")
+        rel_path = "login.html" if path in ("/", "") else path.lstrip("/")
         safe_path = os.path.normpath(os.path.join(FRONTEND_DIR, rel_path))
         if not safe_path.startswith(os.path.normpath(FRONTEND_DIR)) or not os.path.isfile(safe_path):
             self.send_error(HTTPStatus.NOT_FOUND, "File Not Found")
@@ -339,7 +342,10 @@ class PetCareHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime_type)
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     # ---------------- API GET ----------------
     def handle_api_get(self, path: str, query: dict) -> None:
@@ -831,7 +837,10 @@ class PetCareHandler(BaseHTTPRequestHandler):
             days = max(1, (d2 - d1).days)
 
             with get_conn() as conn:
-                pet = conn.execute("SELECT pet_id, owner_id, species FROM pets WHERE pet_id = ?", (pet_id,)).fetchone()
+                pet = conn.execute(
+                    "SELECT pet_id, pet_name, owner_id, species FROM pets WHERE pet_id = ?",
+                    (pet_id,),
+                ).fetchone()
                 if not pet:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "所选宠物档案不存在"})
                     return
@@ -839,14 +848,42 @@ class PetCareHandler(BaseHTTPRequestHandler):
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": "仅可为自己的宠物预约寄养"})
                     return
                 zone = conn.execute(
-                    "SELECT zone_id, zone_name, daily_price, available_slots FROM kennel_zones WHERE zone_id = ?",
+                    "SELECT zone_id, zone_name, pet_type, daily_price, available_slots FROM kennel_zones WHERE zone_id = ?",
                     (zone_id,),
                 ).fetchone()
                 if not zone:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "所选寄养分区不存在"})
                     return
+                if zone["pet_type"] != "通用" and zone["pet_type"] != pet["species"]:
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"分区「{zone['zone_name']}」仅限【{zone['pet_type']}】入住，宠物「{pet['pet_name']}」为【{pet['species']}】，请选择对应分区或通用区"},
+                    )
+                    return
                 if zone["available_slots"] <= 0:
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": f"分区「{zone['zone_name']}」当前已满房"})
+                    return
+
+                # 检查同一宠物在重叠日期内是否已有待确认或寄养中的订单
+                overlap = conn.execute(
+                    """
+                    SELECT order_id, zone_id, checkin_date, checkout_date, order_status
+                    FROM boarding_orders
+                    WHERE pet_id = ?
+                      AND order_status IN ('pending', 'boarding')
+                      AND checkin_date <= ?
+                      AND checkout_date >= ?
+                    ORDER BY order_id DESC
+                    LIMIT 1
+                    """,
+                    (pet_id, checkout_date, checkin_date),
+                ).fetchone()
+                if overlap:
+                    if str(overlap["checkin_date"]) == checkin_date and str(overlap["checkout_date"]) == checkout_date and overlap["zone_id"] == zone_id:
+                        msg = f"宠物「{pet['pet_name']}」已提交过相同预约（订单 #{overlap['order_id']}），无需重复提交"
+                    else:
+                        msg = f"宠物「{pet['pet_name']}」在 {overlap['checkin_date']} ~ {overlap['checkout_date']} 已有未完成订单（#{overlap['order_id']}），同一时段不可重复寄养"
+                    self.send_json(HTTPStatus.CONFLICT, {"error": msg})
                     return
 
                 total_fee = round(days * float(zone["daily_price"]) + PACKAGE_EXTRA[care_package], 2)

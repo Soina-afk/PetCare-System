@@ -67,7 +67,7 @@
           <textarea id="oRemark" rows="2" placeholder="选填：如自带粮食克数、特殊陪伴要求"></textarea>
         </div>
         <div style="margin-top:14px;">
-          <button type="submit" class="btn btn-primary">提交寄养预约</button>
+          <button type="submit" class="btn btn-primary" id="orderSubmitBtn">提交寄养预约</button>
         </div>
       </form>
     </section>
@@ -242,6 +242,9 @@
 
       if (!valid) return;
 
+      const submitBtn = document.getElementById("orderSubmitBtn");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "提交中...";
       try {
         const res = await apiFetch("/api/orders", {
           method: "POST",
@@ -259,6 +262,9 @@
         await loadOrders();
       } catch (err) {
         showAlert("orderAlert", err.message, "error");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "提交寄养预约";
       }
     });
 
